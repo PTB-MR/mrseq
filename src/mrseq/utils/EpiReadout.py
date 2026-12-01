@@ -9,58 +9,7 @@ import pypulseq as pp
 
 from mrseq.utils import round_to_raster
 from mrseq.utils import sys_defaults
-
-
-def _trapezoid_area_at_times(
-    rise_time: float,
-    flat_time: float,
-    fall_time: float,
-    amplitude: float,
-    sample_times: np.ndarray,
-) -> np.ndarray:
-    """Calculate accumulated gradient area analytically for a trapezoidal gradient.
-
-    Parameters
-    ----------
-    rise_time
-        Gradient rise time (in seconds).
-    flat_time
-        Gradient flat time (in seconds).
-    fall_time
-        Gradient fall time (in seconds).
-    amplitude
-        Gradient amplitude (in Hz/m).
-    sample_times
-        Array of time points (in seconds) relative to the start of the gradient.
-
-    Returns
-    -------
-    area
-        Accumulated gradient area at each sample time (in 1/m).
-    """
-    t1 = rise_time
-    t2 = t1 + flat_time
-    t3 = t2 + fall_time
-
-    area_at_t1 = amplitude * rise_time / 2
-    area_at_t2 = area_at_t1 + amplitude * flat_time
-    area_at_t3 = area_at_t2 + amplitude * fall_time / 2
-
-    area = np.zeros_like(sample_times)
-    for i, t in enumerate(sample_times):
-        if t <= 0:
-            area[i] = 0.0
-        elif t <= t1:
-            area[i] = amplitude * t**2 / (2 * rise_time)
-        elif t <= t2:
-            area[i] = area_at_t1 + amplitude * (t - t1)
-        elif t <= t3:
-            dt = t - t2
-            area[i] = area_at_t2 + amplitude * dt - amplitude * dt**2 / (2 * fall_time)
-        else:
-            area[i] = area_at_t3
-
-    return area
+from mrseq.utils.sequence_helper import trapezoid_area_at_times
 
 
 def _piecewise_linear_area_at_times(
@@ -414,7 +363,7 @@ class EpiReadout:
         kx_offset = self.gx_pre.area
 
         # kx: accumulated area under the readout gradient
-        kx_forward = _trapezoid_area_at_times(
+        kx_forward = trapezoid_area_at_times(
             self.gx.rise_time, self.gx.flat_time, self.gx.fall_time, abs(self.gx.amplitude), sample_times
         )
 
@@ -515,14 +464,14 @@ class EpiReadout:
         # --- Prephaser block ---
         pre_dur = pp.calc_duration(self.gx_pre, self.gy_pre)
         t_pre = np.linspace(0, pre_dur, n_points_per_segment, endpoint=False)
-        kx_pre = _trapezoid_area_at_times(
+        kx_pre = trapezoid_area_at_times(
             self.gx_pre.rise_time,
             self.gx_pre.flat_time,
             self.gx_pre.fall_time,
             self.gx_pre.amplitude,
             t_pre - self.gx_pre.delay,
         )
-        ky_pre = _trapezoid_area_at_times(
+        ky_pre = trapezoid_area_at_times(
             self.gy_pre.rise_time,
             self.gy_pre.flat_time,
             self.gy_pre.fall_time,
@@ -561,7 +510,7 @@ class EpiReadout:
                 kx_fb = (
                     kx_offset
                     + self.gx.area
-                    + _trapezoid_area_at_times(
+                    + trapezoid_area_at_times(
                         self.gx_flyback.rise_time,
                         self.gx_flyback.flat_time,
                         self.gx_flyback.fall_time,
@@ -571,7 +520,7 @@ class EpiReadout:
                 )
                 # ky during flyback
                 ky_pre_blip = ky_base - self.gy_blip.area
-                ky_fb = ky_pre_blip + _trapezoid_area_at_times(
+                ky_fb = ky_pre_blip + trapezoid_area_at_times(
                     self.gy_blip.rise_time,
                     self.gy_blip.flat_time,
                     self.gy_blip.fall_time,
@@ -632,7 +581,7 @@ class EpiReadout:
 
         # Precompute analytical navigator kx trajectory (single line, no ky blip)
         nav_sample_times = self.adc.delay + (np.arange(self.adc.num_samples) + 0.5) * self.adc.dwell
-        nav_kx_forward = _trapezoid_area_at_times(
+        nav_kx_forward = trapezoid_area_at_times(
             self.gx.rise_time, self.gx.flat_time, self.gx.fall_time, abs(self.gx.amplitude), nav_sample_times
         )
 

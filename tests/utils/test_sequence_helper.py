@@ -1,8 +1,10 @@
 """Tests for sequence helper functions."""
 
+import numpy as np
 import pytest
 from mrseq.utils import find_gx_flat_time_on_adc_raster
 from mrseq.utils import round_to_raster
+from mrseq.utils import trapezoid_area_at_times
 
 
 @pytest.mark.parametrize(
@@ -121,3 +123,25 @@ def test_find_gx_flat_time_on_adc_raster_no_solution():
             adc_raster_time=1e-6,
             max_m=1,  # Restrict search range to make solution impossible
         )
+
+
+def test_trapezoid_area_at_times():
+    """Test trapezoid_area_at_times with analytic values."""
+    rise_time, flat_time, fall_time, amplitude = 100e-6, 500e-6, 200e-6, 10e3
+
+    t_total = rise_time + flat_time + fall_time
+    area = trapezoid_area_at_times(rise_time, flat_time, fall_time, amplitude, np.array([t_total, t_total + 1e-3]))
+    np.testing.assert_allclose(area, amplitude * (rise_time / 2 + flat_time + fall_time / 2))
+
+    # midpoint of the flat top: ramp area + half the flat area
+    t_mid = rise_time + flat_time / 2
+    area = trapezoid_area_at_times(rise_time, flat_time, fall_time, amplitude, np.array([t_mid]))
+    np.testing.assert_allclose(area, amplitude * (rise_time / 2 + flat_time / 2))
+
+    # times before the gradient start give zero area
+    area = trapezoid_area_at_times(rise_time, flat_time, fall_time, amplitude, np.array([-1e-3, 0.0]))
+    np.testing.assert_allclose(area, 0.0)
+
+    # during the ramp-up the area grows quadratically
+    area = trapezoid_area_at_times(rise_time, flat_time, fall_time, amplitude, np.array([rise_time / 2]))
+    np.testing.assert_allclose(area, amplitude * rise_time / 8)

@@ -17,6 +17,7 @@ from mrseq.utils import radial_3d_trajectory
 from mrseq.utils import rotation_matrix_to_direction
 from mrseq.utils import round_to_raster
 from mrseq.utils import sys_defaults
+from mrseq.utils import trapezoid_area_at_times
 from mrseq.utils import write_sequence
 
 
@@ -28,6 +29,7 @@ def radial3d_flash_kernel(
     n_readout: int,
     n_spokes: int,
     spoke_type: Literal['full', 'half'],
+    ramp_sampling: bool,
     distribution: Literal['golden', 'spiral', 'phyllotaxis'],
     n_interleaves: int | None,
     excitation: Literal['block', 'slab'],
@@ -46,7 +48,8 @@ def radial3d_flash_kernel(
 ) -> tuple[pp.Sequence, float, float]:
     """Generate a 3D radial (kooshball) FLASH sequence.
 
-    For half spokes, the k-space center is acquired at the first sample of the flat top (no ramp sampling).
+    For half spokes without ramp sampling, the k-space center is acquired at the first sample of the flat top. With
+    ramp sampling, the k-space center is at the start of the readout gradient.
 
     Parameters
     ----------
@@ -64,6 +67,9 @@ def radial3d_flash_kernel(
         Number of radial spokes.
     spoke_type
         'full' spokes pass through the k-space center, 'half' spokes start at the k-space center.
+    ramp_sampling
+        For 'half' spokes, acquire data already during the ramp-up of the readout gradient so that the first sample is
+        at the k-space center. Only supported for spoke_type = 'half'.
     distribution
         Spoke distribution: 'golden', 'spiral' or 'phyllotaxis'.
     n_interleaves
@@ -112,6 +118,9 @@ def radial3d_flash_kernel(
     if n_dummy_excitations < 0:
         raise ValueError('Number of dummy excitations must be >= 0.')
 
+    if ramp_sampling and spoke_type == 'full':
+        raise ValueError('Ramp sampling is only supported for half spokes.')
+
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
 
@@ -142,6 +151,10 @@ def radial3d_flash_kernel(
 
     # create readout gradient and ADC
     delta_k = 1 / (fov * readout_oversampling)
+    n_half = int(np.ceil(n_readout * readout_oversampling / 2))
+    adc_dwell = gx_flat_time / n_half
+    k_radial: np.ndarray | None = None  # radial sample positions in units of delta_k
+    gx_pre = None
     if spoke_type == 'full':
         n_readout_with_oversampling = int(n_readout * readout_oversampling)
         n_readout_with_oversampling = n_readout_with_oversampling + np.mod(n_readout_with_oversampling, 2)  # make even
@@ -154,42 +167,83 @@ def radial3d_flash_kernel(
         k0_center_id = np.where(
             (np.arange(n_readout_with_oversampling) - n_readout_with_oversampling / 2) * delta_k == 0
         )[0][0]
-    elif spoke_type == 'half':
-        n_readout_with_oversampling = int(np.ceil(n_readout * readout_oversampling / 2))
-        gx = pp.make_trapezoid(
-            channel='x', flat_area=n_readout_with_oversampling * delta_k, flat_time=gx_flat_time, system=system
-        )
-        adc = pp.make_adc(
-            num_samples=n_readout_with_oversampling, duration=gx.flat_time, delay=gx.rise_time, system=system
-        )
-        k0_center_id = 0
-    else:
-        raise ValueError(f'Unknown spoke type {spoke_type}.')
+        # time from start of readout gradient to acquisition of the k-space center sample
+        time_to_k0 = gx.rise_time + (k0_center_id + 0.5) * adc.dwell
 
-    # create frequency encoding pre- and re-winder gradient
-    gx_pre = None
-    if spoke_type == 'full':
+        # create frequency encoding pre- and re-winder gradient
         gx_pre = pp.make_trapezoid(
             channel='x', area=-gx.area / 2 - delta_k / 2, duration=gx_pre_duration, system=system
         )
         gx_post = pp.make_trapezoid(
             channel='x', area=-gx.area / 2 + delta_k / 2, duration=gx_pre_duration, system=system
         )
-    else:
+    elif spoke_type == 'half' and not ramp_sampling:
+        gx = pp.make_trapezoid(channel='x', flat_area=n_half * delta_k, flat_time=gx_flat_time, system=system)
+        adc = pp.make_adc(num_samples=n_half, duration=gx.flat_time, delay=gx.rise_time, system=system)
+        time_to_k0 = gx.rise_time + 0.5 * adc.dwell
+
+        # pre-winder, so that the first sample of the flat top is exactly at the k-space center
+        gx_pre = pp.make_trapezoid(
+            channel='x',
+            area=-(gx.amplitude * gx.rise_time / 2 + 0.5 * delta_k),
+            duration=gx_pre_duration,
+            system=system,
+        )
+        # full rewind of the readout gradient and pre-winder, so the encoding train is balanced
+        gx_post = pp.make_trapezoid(channel='x', area=-(gx.area + gx_pre.area), duration=gx_pre_duration, system=system)
+    elif spoke_type == 'half' and ramp_sampling:
+        # acquire data already during the ramp-up of the readout gradient with the same k-space velocity as on the
+        # flat top; the first sample is at the k-space center
+        amplitude = delta_k / adc_dwell
+        rise_time = round_to_raster(amplitude / system.max_slew, system.grad_raster_time, method='ceil')
+
+        # number of samples: the last sample must reach the edge of k-space
+        n = n_half
+        while (
+            trapezoid_area_at_times(rise_time, n * adc_dwell, rise_time, amplitude, np.array([(n - 0.5) * adc_dwell]))[
+                0
+            ]
+            < (n_half - 1) * delta_k
+        ):
+            n += 1
+
+        # the ADC must end before the start of the ramp-down
+        flat_time = round_to_raster(n * adc_dwell - rise_time, system.grad_raster_time, method='ceil')
+        gx_delay = round_to_raster(system.adc_dead_time, system.grad_raster_time, method='ceil')
+        gx = pp.make_trapezoid(
+            channel='x',
+            amplitude=amplitude,
+            rise_time=rise_time,
+            flat_time=flat_time,
+            fall_time=rise_time,
+            delay=gx_delay,
+            system=system,
+        )
+        adc = pp.make_adc(num_samples=n, dwell=adc_dwell, delay=gx_delay, system=system)
+        time_to_k0 = 0.0  # the k-space center is at the start of the readout gradient
+
+        # radial sample positions in units of delta_k
+        k_radial = (
+            trapezoid_area_at_times(
+                gx.rise_time, gx.flat_time, gx.fall_time, amplitude, (np.arange(n) + 0.5) * adc.dwell
+            )
+            / delta_k
+        )
+
         # full rewind of the readout gradient, so the encoding train is balanced
         gx_post = pp.make_trapezoid(channel='x', area=-gx.area, duration=gx_pre_duration, system=system)
+    else:
+        raise ValueError(f'Unknown spoke type {spoke_type}.')
 
     # create spoiler gradient
     gz_spoil = None
     if gz_spoil_area != 0:
         gz_spoil = pp.make_trapezoid(channel='z', system=system, area=gz_spoil_area, duration=gz_spoil_duration)
 
-    # calculate duration of events between excitation and readout
+    # calculate duration of events between excitation and readout; the slab refocus gradient cannot be rotated and is
+    # therefore always applied sequentially to the (rotated) readout pre-winder
     pre_readout_events = [event for event in (gzr, gx_pre) if event is not None]
-    if te is None:
-        gzr_gx_dur = pp.calc_duration(*pre_readout_events) if pre_readout_events else 0.0
-    else:
-        gzr_gx_dur = sum(pp.calc_duration(event) for event in pre_readout_events)
+    gzr_gx_dur = sum(pp.calc_duration(event) for event in pre_readout_events)
 
     # calculate minimum echo time
     min_te = float(
@@ -197,8 +251,7 @@ def radial3d_flash_kernel(
         + max(rf.ringdown_time, gz.fall_time if gz is not None else 0)  # RF ringdown time or gradient fall time
         + gzr_gx_dur  # slab selection re-phasing gradient and readout pre-winder
         + gx.delay  # potential delay of readout gradient
-        + gx.rise_time  # rise time of readout gradient
-        + (k0_center_id + 0.5) * adc.dwell  # time from beginning of ADC to time point of k-space center sample
+        + time_to_k0  # time from start of readout gradient to acquisition of the k-space center sample
     )
 
     # calculate echo time delay (te_delay)
@@ -299,8 +352,12 @@ def radial3d_flash_kernel(
             seq.add_block(pp.make_delay(te_delay))
             if gx_pre is not None:
                 seq.add_block(*pp.rotate_3d(gx_pre, rotation=rot, system=system))
-        elif pre_readout_events:
-            seq.add_block(*pp.rotate_3d(*pre_readout_events, rotation=rot, system=system))
+        else:
+            # the slab refocus gradient is not rotated and is applied sequentially to the rotated pre-winder
+            if gzr is not None:
+                seq.add_block(gzr)
+            if gx_pre is not None:
+                seq.add_block(*pp.rotate_3d(gx_pre, rotation=rot, system=system))
 
         # rotate and add the readout gradient and ADC
         if spoke_ >= 0:
@@ -323,9 +380,9 @@ def radial3d_flash_kernel(
 
         if mrd_header_file and spoke_ >= 0:
             # add acquisitions to metadata
-            radial_trajectory = radial_3d_trajectory(directions[spoke_][None], adc.num_samples, spoke_type=spoke_type)[
-                0
-            ].astype(np.float32)
+            radial_trajectory = radial_3d_trajectory(
+                directions[spoke_][None], adc.num_samples, spoke_type=spoke_type, k_radial=k_radial
+            )[0].astype(np.float32)
 
             acq = ismrmrd.Acquisition()
             acq.resize(trajectory_dimensions=3, number_of_samples=adc.num_samples)
@@ -344,6 +401,7 @@ def radial3d_flash_kernel(
     seq.set_definition('ReadoutOversamplingFactor', readout_oversampling)
     seq.set_definition('SpokeType', spoke_type)
     seq.set_definition('SpokeDistribution', distribution)
+    seq.set_definition('RampSampling', int(ramp_sampling))
 
     return seq, min_te, min_tr
 
@@ -357,6 +415,7 @@ def main(
     n_readout: int = 64,
     n_spokes: int | None = None,
     spoke_type: Literal['full', 'half'] = 'full',
+    ramp_sampling: bool | None = None,
     distribution: Literal['golden', 'spiral', 'phyllotaxis'] = 'golden',
     n_interleaves: int | None = None,
     excitation: Literal['block', 'slab'] = 'block',
@@ -387,6 +446,10 @@ def main(
         Number of radial spokes. If None, the spokes are calculated to fulfill the Nyquist criterion for a sphere.
     spoke_type
         'full' spokes pass through the k-space center, 'half' spokes start at the k-space center.
+    ramp_sampling
+        For 'half' spokes, acquire data already during the ramp-up of the readout gradient so that the first sample is
+        at the k-space center. Only supported for spoke_type = 'half'. If None, ramp sampling is enabled for 'half'
+        spokes and disabled for 'full' spokes.
     distribution
         Spoke distribution: 'golden', 'spiral' or 'phyllotaxis'.
     n_interleaves
@@ -416,6 +479,9 @@ def main(
     if system is None:
         system = sys_defaults
 
+    if ramp_sampling is None:
+        ramp_sampling = spoke_type == 'half'
+
     if n_spokes is None:
         # spokes to fulfill the Nyquist criterion for a spherical k-space
         if spoke_type == 'full':
@@ -433,8 +499,10 @@ def main(
     n_readout_with_oversampling = int(n_readout * readout_oversampling)
     adc_dwell_time = 1.0 / (receiver_bandwidth_per_pixel * n_readout_with_oversampling)
     gx_pre_duration = 1.0e-3  # duration of readout pre-winder gradient [s]
+    # number of samples on the flat top of the readout gradient
+    n_flat_top = int(np.ceil(n_readout_with_oversampling / 2)) if spoke_type == 'half' else n_readout_with_oversampling
     gx_flat_time, adc_dwell_time = find_gx_flat_time_on_adc_raster(
-        n_readout_with_oversampling, adc_dwell_time, system.grad_raster_time, system.adc_raster_time
+        n_flat_top, adc_dwell_time, system.grad_raster_time, system.adc_raster_time
     )
 
     # define spoiling
@@ -444,6 +512,8 @@ def main(
 
     # define sequence filename
     filename = f'{Path(__file__).stem}_{int(fov * 1000)}fov_{n_readout}nx_{n_spokes}na_{spoke_type}_{distribution}'
+    if ramp_sampling:
+        filename += '_ramp'
 
     output_path = Path.cwd() / 'output'
     output_path.mkdir(parents=True, exist_ok=True)
@@ -460,6 +530,7 @@ def main(
         n_readout=n_readout,
         n_spokes=n_spokes,
         spoke_type=spoke_type,
+        ramp_sampling=ramp_sampling,
         distribution=distribution,
         n_interleaves=n_interleaves,
         excitation=excitation,

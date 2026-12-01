@@ -144,3 +144,21 @@ def test_radial_3d_trajectory():
 
     with pytest.raises(ValueError):
         radial_3d_trajectory(directions, n_samples, spoke_type='quarter')  # type: ignore[arg-type]
+
+
+def test_radial_3d_trajectory_k_radial():
+    """Test the k-space trajectory with custom radial sample positions."""
+    directions = radial_3d_spoke_directions(5, spoke_type='half')
+    n_samples = 32
+    k_radial = np.linspace(0, n_samples, n_samples)  # non-equidistant spacing, e.g. ramp sampling
+
+    traj = radial_3d_trajectory(directions, n_samples, spoke_type='half', k_radial=k_radial)
+    assert traj.shape == (5, n_samples, 3)
+    np.testing.assert_allclose(np.linalg.norm(traj[2], axis=-1), k_radial)
+
+    # k_radial overrides the spoke_type default positions
+    traj = radial_3d_trajectory(directions, n_samples, spoke_type='full', k_radial=k_radial)
+    np.testing.assert_allclose(np.linalg.norm(traj[0], axis=-1), k_radial)
+
+    with pytest.raises(ValueError):
+        radial_3d_trajectory(directions, n_samples, spoke_type='half', k_radial=k_radial[:-1])

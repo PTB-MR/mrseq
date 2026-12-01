@@ -112,6 +112,7 @@ def radial_3d_trajectory(
     directions: np.ndarray,
     n_samples: int,
     spoke_type: Literal['full', 'half'] = 'full',
+    k_radial: np.ndarray | None = None,
 ) -> np.ndarray:
     """Calculate k-space trajectory in units of delta_k.
 
@@ -123,17 +124,24 @@ def radial_3d_trajectory(
         number of samples per spoke
     spoke_type
         'full' spokes range from -n_samples // 2 to n_samples // 2 - 1, 'half' spokes range from 0 to n_samples - 1
+    k_radial
+        radial sample positions in units of delta_k, shape (n_samples,). If given, it overrides the default positions
+        defined by spoke_type (e.g. for ramp sampling)
 
     Returns
     -------
     trajectory
         k-space trajectory of shape (n_spokes, n_samples, 3) in units of delta_k
     """
-    if spoke_type == 'full':
-        k_radial = np.arange(n_samples) - n_samples // 2
-    elif spoke_type == 'half':
-        k_radial = np.arange(n_samples)
-    else:
+    if spoke_type not in ('full', 'half'):
         raise ValueError(f'Unknown spoke type {spoke_type}.')
+
+    if k_radial is None:
+        if spoke_type == 'full':
+            k_radial = np.arange(n_samples) - n_samples // 2
+        else:
+            k_radial = np.arange(n_samples)
+    elif len(k_radial) != n_samples:
+        raise ValueError('Length of k_radial must match n_samples.')
 
     return k_radial[None, :, None] * directions[:, None, :]
