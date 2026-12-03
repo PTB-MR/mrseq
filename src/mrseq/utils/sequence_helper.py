@@ -160,3 +160,55 @@ def write_sequence(
     if pypulseq_version >= (1, 5, 0):
         return seq.write(filename, create_signature=create_signature, v141_compat=v141_compatibility, **kwargs)
     return seq.write(filename, create_signature=create_signature, **kwargs)
+
+
+def trapezoid_area_at_times(
+    rise_time: float,
+    flat_time: float,
+    fall_time: float,
+    amplitude: float,
+    sample_times: np.ndarray,
+) -> np.ndarray:
+    """Calculate accumulated gradient area analytically for a trapezoidal gradient.
+
+    Parameters
+    ----------
+    rise_time
+        Gradient rise time (in seconds).
+    flat_time
+        Gradient flat time (in seconds).
+    fall_time
+        Gradient fall time (in seconds).
+    amplitude
+        Gradient amplitude (in Hz/m).
+    sample_times
+        Array of time points (in seconds) relative to the start of the gradient.
+
+    Returns
+    -------
+    area
+        Accumulated gradient area at each sample time (in 1/m).
+    """
+    t1 = rise_time
+    t2 = t1 + flat_time
+    t3 = t2 + fall_time
+
+    area_at_t1 = amplitude * rise_time / 2
+    area_at_t2 = area_at_t1 + amplitude * flat_time
+    area_at_t3 = area_at_t2 + amplitude * fall_time / 2
+
+    area = np.zeros_like(sample_times)
+    for i, t in enumerate(sample_times):
+        if t <= 0:
+            area[i] = 0.0
+        elif t <= t1:
+            area[i] = amplitude * t**2 / (2 * rise_time)
+        elif t <= t2:
+            area[i] = area_at_t1 + amplitude * (t - t1)
+        elif t <= t3:
+            dt = t - t2
+            area[i] = area_at_t2 + amplitude * dt - amplitude * dt**2 / (2 * fall_time)
+        else:
+            area[i] = area_at_t3
+
+    return area
