@@ -63,3 +63,5 @@ For questions or support, please contact us:
 
 ## Acknowledgments
 We would like to thank [NVision Quantum Technologies GmbH](https://www.nvision-quantum.com/) for their contributions to this project.
+
+This work was supported by project 22HLT02 A4IM, which has received funding from the European Partnership on Metrology, co-financed from the European Union’s Horizon Europe Research and Innovation Programme and by the Participating States; and by the Deutsche Forschungsgemeinschaft (DFG, German Research Foundation) – Project number: 372486779 – SFB 1340, subproject C03.
