@@ -1,6 +1,7 @@
 """3D radial (kooshball) FLASH sequence."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 import ismrmrd
@@ -44,6 +45,7 @@ def radial3d_flash_kernel(
     rf_spoiling_phase_increment: float,
     gz_spoil_duration: float | None,
     gz_spoil_area: float,
+    use_rotation_extension: bool,
     mrd_header_file: str | Path | None,
 ) -> tuple[pp.Sequence, float, float]:
     """Generate a 3D radial (kooshball) FLASH sequence.
@@ -99,6 +101,10 @@ def radial3d_flash_kernel(
         Duration of spoiler gradient (in seconds). Set to None for minimum duration.
     gz_spoil_area
         Area of spoiler gradient (in 1/m). Set to 0 for no spoiler gradient.
+    use_rotation_extension
+        Rotate the spokes on the scanner via the Pulseq rotation extension instead of rotating the gradients when
+        creating the sequence. Results in smaller seq files. Requires a PyPulseq version providing
+        `make_rotation` and is not supported by the Pulseq v1.4.1 file format.
     mrd_header_file
         Filename of the ISMRMRD header file to be created. If None, no header file is created.
 
@@ -117,6 +123,9 @@ def radial3d_flash_kernel(
 
     if n_dummy_excitations < 0:
         raise ValueError('Number of dummy excitations must be >= 0.')
+
+    if use_rotation_extension and not hasattr(pp, 'make_rotation'):
+        raise ValueError('The rotation extension requires a PyPulseq version providing `make_rotation`.')
 
     if ramp_sampling and spoke_type == 'full':
         raise ValueError('Ramp sampling is only supported for half spokes.')
@@ -346,29 +355,39 @@ def radial3d_flash_kernel(
         # calculate rotation matrix for the current spoke
         rot = rotation_matrix_to_direction(directions[max(spoke_, 0)])
 
+        # with the rotation extension, the rotation is executed on the scanner
+        rot_event = pp.make_rotation(rot_matrix=rot) if use_rotation_extension else None
+
+        def spoke_events(
+            *events: SimpleNamespace, rot: np.ndarray = rot, rot_event: SimpleNamespace | None = rot_event
+        ) -> list[SimpleNamespace]:
+            if rot_event is not None:
+                return [rot_event, *events]
+            return pp.rotate_3d(*events, rotation=rot, system=system)
+
         if te_delay > 0:
             if gzr is not None:
                 seq.add_block(gzr)
             seq.add_block(pp.make_delay(te_delay))
             if gx_pre is not None:
-                seq.add_block(*pp.rotate_3d(gx_pre, rotation=rot, system=system))
+                seq.add_block(*spoke_events(gx_pre))
         else:
             # the slab refocus gradient is not rotated and is applied sequentially to the rotated pre-winder
             if gzr is not None:
                 seq.add_block(gzr)
             if gx_pre is not None:
-                seq.add_block(*pp.rotate_3d(gx_pre, rotation=rot, system=system))
+                seq.add_block(*spoke_events(gx_pre))
 
         # rotate and add the readout gradient and ADC
         if spoke_ >= 0:
             labels = []
             labels.append(pp.make_label(label='LIN', type='SET', value=spoke_))
             labels.append(pp.make_label(label='SET', type='SET', value=spoke_ % n_interleaves if n_interleaves else 0))
-            seq.add_block(*pp.rotate_3d(gx, rotation=rot, system=system), adc, *labels)
+            seq.add_block(*spoke_events(gx), adc, *labels)
         else:
-            seq.add_block(*pp.rotate_3d(gx, rotation=rot, system=system))
+            seq.add_block(*spoke_events(gx))
 
-        seq.add_block(*pp.rotate_3d(gx_post, rotation=rot, system=system))
+        seq.add_block(*spoke_events(gx_post))
 
         # the spoiler stays on the z-axis and is not rotated
         if gz_spoil is not None:
@@ -411,8 +430,8 @@ def main(
     te: float | None = None,
     tr: float | None = None,
     rf_flip_angle: float = 12,
-    fov: float = 128e-3,
-    n_readout: int = 64,
+    fov: float = 256e-3,
+    n_readout: int = 96,
     n_spokes: int | None = None,
     spoke_type: Literal['full', 'half'] = 'full',
     ramp_sampling: bool | None = None,
@@ -421,10 +440,11 @@ def main(
     excitation: Literal['block', 'slab'] = 'block',
     receiver_bandwidth_per_pixel: float = 800,  # Hz/pixel
     n_dummy_excitations: int = 20,
-    show_plots: bool = True,
+    show_plots: bool = False,
     test_report: bool = True,
     timing_check: bool = True,
-    v141_compatibility: bool = True,
+    use_rotation_extension: bool = True,
+    v141_compatibility: bool = False,
 ) -> tuple[pp.Sequence, Path]:
     """Generate a 3D radial (kooshball) FLASH sequence.
 
@@ -466,6 +486,10 @@ def main(
         Toggles advanced test report.
     timing_check
         Toggles timing check of the sequence.
+    use_rotation_extension
+        Rotate the spokes on the scanner via the Pulseq rotation extension instead of rotating the gradients when
+        creating the sequence. Results in smaller seq files. Requires a PyPulseq version providing
+        `make_rotation` and cannot be combined with `v141_compatibility`.
     v141_compatibility
         Save the sequence in pulseq v1.4.1 for backwards compatibility.
 
@@ -478,6 +502,11 @@ def main(
     """
     if system is None:
         system = sys_defaults
+
+    if use_rotation_extension and v141_compatibility:
+        raise ValueError(
+            'The rotation extension is not supported in Pulseq v1.4.1. Set v141_compatibility=False to use it.'
+        )
 
     if ramp_sampling is None:
         ramp_sampling = spoke_type == 'half'
@@ -514,6 +543,8 @@ def main(
     filename = f'{Path(__file__).stem}_{int(fov * 1000)}fov_{n_readout}nx_{n_spokes}na_{spoke_type}_{distribution}'
     if ramp_sampling:
         filename += '_ramp'
+    if use_rotation_extension:
+        filename += '_rotext'
 
     output_path = Path.cwd() / 'output'
     output_path.mkdir(parents=True, exist_ok=True)
@@ -545,6 +576,7 @@ def main(
         rf_spoiling_phase_increment=rf_spoiling_phase_increment,
         gz_spoil_duration=gz_spoil_duration,
         gz_spoil_area=gz_spoil_area,
+        use_rotation_extension=use_rotation_extension,
         mrd_header_file=output_path / Path(filename + '_header.h5'),
     )
 

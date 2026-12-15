@@ -5,6 +5,7 @@ from typing import Any
 
 import ismrmrd
 import numpy as np
+import pypulseq as pp
 import pytest
 from mrseq.sequences.radial3d_flash import main as create_seq
 
@@ -18,6 +19,10 @@ DEFAULT_KWARGS: dict[str, Any] = {
 }
 
 EXPECTED_DUR = 0.97108  # defined 2026-11-25 (PyPulseq 1.5.0.post2)
+
+REQUIRES_MAKE_ROTATION = pytest.mark.skipif(
+    not hasattr(pp, 'make_rotation'), reason='PyPulseq version does not provide make_rotation (rotation extension)'
+)
 
 
 def test_default_seq_duration(system_defaults):
@@ -76,7 +81,12 @@ def test_seq_ramp_sampling_full_spokes_error(system_defaults):
 
 @pytest.mark.parametrize('excitation', ['block', 'slab'])
 @pytest.mark.parametrize(('spoke_type', 'ramp_sampling'), [('full', False), ('half', False), ('half', True)])
-def test_seq_trajectory_matches_kspace(system_defaults, excitation, spoke_type, ramp_sampling):
+@pytest.mark.parametrize(
+    'use_rotation_extension',
+    [False, pytest.param(True, marks=REQUIRES_MAKE_ROTATION)],
+    ids=['rotate_3d', 'rotation_extension'],
+)
+def test_seq_trajectory_matches_kspace(system_defaults, excitation, spoke_type, ramp_sampling, use_rotation_extension):
     """Test that the trajectory written to the header matches the pypulseq k-space calculation."""
     fov = 128e-3
     readout_oversampling = 2
@@ -89,6 +99,8 @@ def test_seq_trajectory_matches_kspace(system_defaults, excitation, spoke_type, 
         spoke_type=spoke_type,
         ramp_sampling=ramp_sampling,
         fov=fov,
+        use_rotation_extension=use_rotation_extension,
+        v141_compatibility=not use_rotation_extension,
         **DEFAULT_KWARGS,
     )
     assert seq.check_timing()[0]
@@ -134,6 +146,49 @@ def test_seq_ramp_sampling(system_defaults, excitation):
     assert k_first_spoke[-1] >= (n_half - 1) * delta_k
 
     assert seq_ramp.get_definition('TE') < seq_flat.get_definition('TE')
+
+
+@pytest.mark.parametrize(('excitation', 'spoke_type'), [('block', 'full'), ('slab', 'half')])
+@REQUIRES_MAKE_ROTATION
+def test_seq_rotation_extension_equivalent(system_defaults, excitation, spoke_type):
+    """Test that the rotation extension yields the same k-space and duration as explicit gradient rotation."""
+    kwargs = {**DEFAULT_KWARGS, 'n_dummy_excitations': 5, 'v141_compatibility': False}
+    seq_rot, _ = create_seq(system=system_defaults, excitation=excitation, spoke_type=spoke_type, **kwargs)
+    seq_ext, _ = create_seq(
+        system=system_defaults,
+        excitation=excitation,
+        spoke_type=spoke_type,
+        use_rotation_extension=True,
+        **kwargs,
+    )
+
+    np.testing.assert_allclose(seq_ext.calculate_kspace()[0], seq_rot.calculate_kspace()[0], rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(seq_ext.duration()[0], seq_rot.duration()[0])
+    assert seq_ext.check_timing()[0]
+    # all dummy excitations reuse the direction of spoke 0
+    assert len(seq_ext.rotation_library.data) == DEFAULT_KWARGS['n_spokes']
+    assert len(seq_rot.rotation_library.data) == 0
+    assert len(seq_ext.grad_library.data) < len(seq_rot.grad_library.data)
+
+
+def test_seq_rotation_extension_v141_error(system_defaults):
+    """Test that the rotation extension cannot be combined with Pulseq v1.4.1 compatibility."""
+    with pytest.raises(ValueError):
+        create_seq(system=system_defaults, use_rotation_extension=True, v141_compatibility=True, **DEFAULT_KWARGS)
+
+
+@REQUIRES_MAKE_ROTATION
+def test_seq_rotation_extension_seq_file(system_defaults, tmp_path, monkeypatch):
+    """Test that the seq file declares the ROTATIONS extension and is smaller than the explicit version."""
+    monkeypatch.chdir(tmp_path)
+    _, file_rot = create_seq(system=system_defaults, v141_compatibility=False, **DEFAULT_KWARGS)
+    _, file_ext = create_seq(
+        system=system_defaults, use_rotation_extension=True, v141_compatibility=False, **DEFAULT_KWARGS
+    )
+    seq_rot_file = Path(str(file_rot) + '.seq')
+    seq_ext_file = Path(str(file_ext) + '.seq')
+    assert 'extension ROTATIONS' in seq_ext_file.read_text()
+    assert seq_ext_file.stat().st_size < seq_rot_file.stat().st_size
 
 
 def test_seq_encoding_train_balanced(system_defaults):
