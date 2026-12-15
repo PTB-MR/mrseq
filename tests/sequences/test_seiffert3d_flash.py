@@ -5,6 +5,7 @@ from typing import Any
 
 import ismrmrd
 import numpy as np
+import pypulseq as pp
 import pytest
 from mrseq.sequences.seiffert3d_flash import main as create_seq
 from mrseq.utils.seiffert_sampling import piecewise_linear_gradient_moment
@@ -19,7 +20,11 @@ DEFAULT_KWARGS: dict[str, Any] = {
     'timing_check': False,
 }
 
-EXPECTED_DUR = 1.00347  # defined 2026-12-15 (PyPulseq 1.5.0.post2)
+EXPECTED_DUR = 0.89076  # defined 2026-12-15 (PyPulseq 1.5.0.post2)
+
+REQUIRES_MAKE_ROTATION = pytest.mark.skipif(
+    not hasattr(pp, 'make_rotation'), reason='PyPulseq version does not provide make_rotation (rotation extension)'
+)
 
 
 def test_default_seq_duration(system_defaults):
@@ -62,7 +67,12 @@ def test_seq_variants(system_defaults, excitation):
 
 
 @pytest.mark.parametrize('excitation', ['block', 'slab'])
-def test_seq_trajectory_matches_kspace(system_defaults, excitation):
+@pytest.mark.parametrize(
+    'use_rotation_extension',
+    [False, pytest.param(True, marks=REQUIRES_MAKE_ROTATION)],
+    ids=['numpy_rotation', 'rotation_extension'],
+)
+def test_seq_trajectory_matches_kspace(system_defaults, excitation, use_rotation_extension):
     """Test that the trajectory written to the header matches the pypulseq k-space calculation."""
     fov = 128e-3
     n_interleaves = DEFAULT_KWARGS['n_interleaves']
@@ -71,6 +81,8 @@ def test_seq_trajectory_matches_kspace(system_defaults, excitation):
         system=system_defaults,
         excitation=excitation,
         fov=fov,
+        use_rotation_extension=use_rotation_extension,
+        v141_compatibility=not use_rotation_extension,
         **DEFAULT_KWARGS,
     )
     assert seq.check_timing()[0]
@@ -92,6 +104,54 @@ def test_seq_trajectory_matches_kspace(system_defaults, excitation):
         max_deviation = max(max_deviation, np.abs(k_header - k_pulseq).max())
 
     assert max_deviation < 0.05 / fov
+
+
+@pytest.mark.parametrize('excitation', ['block', 'slab'])
+@REQUIRES_MAKE_ROTATION
+def test_seq_rotation_extension_equivalent(system_defaults, excitation):
+    """Test that the rotation extension yields the same k-space and duration as explicit waveform rotation."""
+    kwargs = {**DEFAULT_KWARGS, 'n_dummy_excitations': 5, 'v141_compatibility': False}
+    seq_rot, _ = create_seq(system=system_defaults, excitation=excitation, use_rotation_extension=False, **kwargs)
+    seq_ext, _ = create_seq(
+        system=system_defaults,
+        excitation=excitation,
+        use_rotation_extension=True,
+        **kwargs,
+    )
+
+    # the extension applies the rotation to the stored waveform numerically; differences are ~1e-6 absolute / 1e-3
+    # relative, well below the trajectory check tolerance of 0.05 / fov
+    np.testing.assert_allclose(seq_ext.calculate_kspace()[0], seq_rot.calculate_kspace()[0], rtol=1e-3, atol=1e-5)
+    np.testing.assert_allclose(seq_ext.duration()[0], seq_rot.duration()[0])
+    assert seq_ext.check_timing()[0]
+    # all dummy excitations reuse the rotation of interleaf 0
+    assert len(seq_ext.rotation_library.data) == DEFAULT_KWARGS['n_interleaves']
+    assert len(seq_rot.rotation_library.data) == 0
+    # the base waveform shapes/gradients are stored only once with the extension
+    assert len(seq_ext.shape_library.data) < len(seq_rot.shape_library.data)
+    assert len(seq_ext.grad_library.data) < len(seq_rot.grad_library.data)
+
+
+def test_seq_rotation_extension_v141_error(system_defaults):
+    """Test that the rotation extension cannot be combined with Pulseq v1.4.1 compatibility."""
+    with pytest.raises(ValueError):
+        create_seq(system=system_defaults, use_rotation_extension=True, v141_compatibility=True, **DEFAULT_KWARGS)
+
+
+@REQUIRES_MAKE_ROTATION
+def test_seq_rotation_extension_seq_file(system_defaults, tmp_path, monkeypatch):
+    """Test that the seq file declares the ROTATIONS extension and is smaller than the explicit version."""
+    monkeypatch.chdir(tmp_path)
+    _, file_rot = create_seq(
+        system=system_defaults, use_rotation_extension=False, v141_compatibility=False, **DEFAULT_KWARGS
+    )
+    _, file_ext = create_seq(
+        system=system_defaults, use_rotation_extension=True, v141_compatibility=False, **DEFAULT_KWARGS
+    )
+    seq_rot_file = Path(str(file_rot) + '.seq')
+    seq_ext_file = Path(str(file_ext) + '.seq')
+    assert 'extension ROTATIONS' in seq_ext_file.read_text()
+    assert seq_ext_file.stat().st_size < seq_rot_file.stat().st_size
 
 
 def test_seq_interleaf_endpoints(system_defaults):

@@ -65,6 +65,7 @@ def seiffert3d_flash_kernel(
     rf_spoiling_phase_increment: float,
     gz_spoil_duration: float | None,
     gz_spoil_area: float,
+    use_rotation_extension: bool,
     mrd_header_file: str | Path | None,
 ) -> tuple[pp.Sequence, float, float]:
     """Generate a 3D Seiffert spiral FLASH sequence.
@@ -118,6 +119,11 @@ def seiffert3d_flash_kernel(
         Duration of spoiler gradient (in seconds). Set to None for minimum duration.
     gz_spoil_area
         Area of spoiler gradient (in 1/m). Set to 0 for no spoiler gradient.
+    use_rotation_extension
+        Rotate the interleaves on the scanner via the Pulseq rotation extension instead of rotating the gradient
+        waveforms when creating the sequence. Results in much smaller seq files because the gradient waveform of the
+        base interleaf is stored only once. Requires a PyPulseq version providing `make_rotation` and is not
+        supported by the Pulseq v1.4.1 file format.
     mrd_header_file
         Filename of the ISMRMRD header file to be created. If None, no header file is created.
 
@@ -136,6 +142,9 @@ def seiffert3d_flash_kernel(
 
     if n_dummy_excitations < 0:
         raise ValueError('Number of dummy excitations must be >= 0.')
+
+    if use_rotation_extension and not hasattr(pp, 'make_rotation'):
+        raise ValueError('The rotation extension requires a PyPulseq version providing `make_rotation`.')
 
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
@@ -246,6 +255,20 @@ def seiffert3d_flash_kernel(
     print(f'\nCurrent echo time = {(min_te + te_delay) * 1000:.3f} ms')
     print(f'Current repetition time = {(current_min_tr + tr_delay) * 1000:.3f} ms')
 
+    # with the rotation extension, the base waveform gradients are created only once
+    if use_rotation_extension:
+        base_waveform_gradients = [
+            pp.make_arbitrary_grad(
+                channel=channel,
+                waveform=base_waveform[:, c],
+                first=0,
+                last=0,
+                delay=delay,
+                system=system,
+            )
+            for c, channel in enumerate(('x', 'y', 'z'))
+        ]
+
     # choose initial rf phase offset
     rf_phase = 0.0
     rf_inc = 0.0
@@ -301,20 +324,24 @@ def seiffert3d_flash_kernel(
         if te_delay > 0:
             seq.add_block(pp.make_delay(te_delay))
 
-        # rotate the waveform of the current interleaf in numpy
+        # rotate the waveform of the current interleaf in numpy, or attach the base waveform plus a rotation
+        # extension event that is executed on the scanner
         rot = rotations[max(interleaf_, 0)]
-        waveform = base_waveform @ rot.T
-        gradients = [
-            pp.make_arbitrary_grad(
-                channel=channel,
-                waveform=waveform[:, c],
-                first=0,
-                last=0,
-                delay=delay,
-                system=system,
-            )
-            for c, channel in enumerate(('x', 'y', 'z'))
-        ]
+        if use_rotation_extension:
+            gradients = [*base_waveform_gradients, pp.make_rotation(rot_matrix=rot)]
+        else:
+            waveform = base_waveform @ rot.T
+            gradients = [
+                pp.make_arbitrary_grad(
+                    channel=channel,
+                    waveform=waveform[:, c],
+                    first=0,
+                    last=0,
+                    delay=delay,
+                    system=system,
+                )
+                for c, channel in enumerate(('x', 'y', 'z'))
+            ]
 
         if interleaf_ >= 0:
             labels = [pp.make_label(label='LIN', type='SET', value=interleaf_)]
@@ -371,6 +398,7 @@ def main(
     show_plots: bool = False,
     test_report: bool = True,
     timing_check: bool = True,
+    use_rotation_extension: bool = True,
     v141_compatibility: bool = False,
 ) -> tuple[pp.Sequence, Path]:
     """Generate a 3D Seiffert spiral FLASH sequence.
@@ -404,6 +432,10 @@ def main(
         Toggles advanced test report.
     timing_check
         Toggles timing check of the sequence.
+    use_rotation_extension
+        Rotate the interleaves on the scanner via the Pulseq rotation extension instead of rotating the gradient
+        waveforms when creating the sequence. Results in much smaller seq files. Requires a PyPulseq version
+        providing `make_rotation` and cannot be combined with `v141_compatibility`.
     v141_compatibility
         Save the sequence in pulseq v1.4.1 for backwards compatibility.
 
@@ -416,6 +448,11 @@ def main(
     """
     if system is None:
         system = sys_defaults
+
+    if use_rotation_extension and v141_compatibility:
+        raise ValueError(
+            'The rotation extension is not supported in Pulseq v1.4.1. Set v141_compatibility=False to use it.'
+        )
 
     # define settings of the Seiffert spiral readout
     modulus = 0.8  # modulus of the Jacobi elliptic functions of the Seiffert spiral
@@ -456,6 +493,8 @@ def main(
     filename = (
         f'{Path(__file__).stem}_{int(fov * 1000)}fov_{n_readout}nx_{n_interleaves}ni_{round(readout_duration * 1e6)}us'
     )
+    if use_rotation_extension:
+        filename += '_rotext'
 
     output_path = Path.cwd() / 'output'
     output_path.mkdir(parents=True, exist_ok=True)
@@ -486,6 +525,7 @@ def main(
         rf_spoiling_phase_increment=rf_spoiling_phase_increment,
         gz_spoil_duration=gz_spoil_duration,
         gz_spoil_area=gz_spoil_area,
+        use_rotation_extension=use_rotation_extension,
         mrd_header_file=output_path / Path(filename + '_header.h5'),
     )
 
