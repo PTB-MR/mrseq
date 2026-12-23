@@ -3,7 +3,7 @@
 import pytest
 from mrseq.sequences.t1_radial_look_locker import main as create_seq
 
-EXPECTED_DUR = 2.04728  # defined 2026-09-03
+EXPECTED_DUR = 1.88728  # defined 2026-12-21
 
 
 def test_default_seq_duration(system_defaults):

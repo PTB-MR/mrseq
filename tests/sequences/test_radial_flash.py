@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from mrseq.sequences.radial_flash import main as create_seq
 
-EXPECTED_DUR = 0.75043  # defined 2025-10-17
+EXPECTED_DUR = 0.69123  # defined 2026-07-24
 
 
 def test_default_seq_duration(system_defaults):

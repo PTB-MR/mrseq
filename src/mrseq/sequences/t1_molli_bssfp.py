@@ -13,6 +13,7 @@ from raw2ismrmrd.utils import create_header
 from mrseq.preparations import add_t1_inv_prep
 from mrseq.utils import MultiEchoAcquisition
 from mrseq.utils import cartesian_phase_encoding
+from mrseq.utils import check_on_raster
 from mrseq.utils import find_gx_flat_time_on_adc_raster
 from mrseq.utils import round_to_raster
 from mrseq.utils import sys_defaults
@@ -115,6 +116,13 @@ def t1_molli_bssfp_kernel(
     """
     if partial_echo_factor > 1 or partial_echo_factor < 0.5:
         raise ValueError('Partial echo factor has to be within 0.5 and 1')
+
+    gx_pre_duration = check_on_raster(gx_pre_duration, system.grad_raster_time, 'gx_pre_duration')
+    gx_flat_time = check_on_raster(gx_flat_time, system.grad_raster_time, 'gx_flat_time')
+    rf_duration = check_on_raster(rf_duration, system.rf_raster_time, 'rf_duration')
+    rf_inv_duration = check_on_raster(rf_inv_duration, system.rf_raster_time, 'rf_inv_duration')
+    rf_inv_spoil_risetime = check_on_raster(rf_inv_spoil_risetime, system.grad_raster_time, 'rf_inv_spoil_risetime')
+    rf_inv_spoil_flattime = check_on_raster(rf_inv_spoil_flattime, system.grad_raster_time, 'rf_inv_spoil_flattime')
 
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
@@ -412,7 +420,7 @@ def main(
     n_fully_sampled_center: int = 12,
     partial_echo_factor: float = 1.0,
     slice_thickness: float = 8e-3,
-    receiver_bandwidth_per_pixel: float = 1000,  # Hz/pixel
+    receiver_bandwidth_per_pixel: float = 950,  # Hz/pixel
     show_plots: bool = True,
     test_report: bool = True,
     timing_check: bool = True,
@@ -470,12 +478,12 @@ def main(
 
     # define T1prep settings
     rf_inv_duration = 12e-3  # duration of adiabatic inversion pulse [s]
-    rf_inv_spoil_risetime = 0.6e-3  # rise time of spoiler after inversion pulse [s]
-    rf_inv_spoil_flattime = 8.4e-3  # flat time of spoiler after inversion pulse [s]
+    rf_inv_spoil_risetime = 0.64e-3  # rise time of spoiler after inversion pulse [s]
+    rf_inv_spoil_flattime = 8.32e-3  # flat time of spoiler after inversion pulse [s]
     rf_inv_mu = 4.9  # constant determining amplitude of frequency sweep of adiabatic inversion pulse
 
     # define settings of rf excitation pulse
-    rf_duration = 0.5e-3  # duration of the rf excitation pulse [s]
+    rf_duration = 0.64e-3  # duration of the rf excitation pulse [s]
     rf_flip_angle = 35  # flip angle of rf excitation pulse [°]
     rf_bwt = 1.5  # bandwidth-time product of rf excitation pulse [Hz*s]
     rf_apodization = 0.5  # apodization factor of rf excitation pulse
@@ -485,7 +493,7 @@ def main(
     n_readout_with_oversampling = int(n_readout * readout_oversampling * partial_echo_factor)
     # define ADC and gradient timing
     adc_dwell_time = 1.0 / (receiver_bandwidth_per_pixel * n_readout_with_oversampling)
-    gx_pre_duration = 0.72e-3  # duration of readout pre-winder gradient [s]
+    gx_pre_duration = 0.96e-3  # duration of readout pre-winder gradient [s]
     gx_flat_time, adc_dwell_time = find_gx_flat_time_on_adc_raster(
         n_readout_with_oversampling, adc_dwell_time, system.grad_raster_time, system.adc_raster_time
     )

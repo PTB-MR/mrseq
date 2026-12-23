@@ -11,6 +11,7 @@ from raw2ismrmrd.utils import Limits
 from raw2ismrmrd.utils import MatrixSize
 from raw2ismrmrd.utils import create_header
 
+from mrseq.utils import check_on_raster
 from mrseq.utils import round_to_raster
 from mrseq.utils import spiral_acquisition
 from mrseq.utils import sys_defaults
@@ -93,6 +94,10 @@ def spiral_flash_kernel(
     """
     if n_dummy_excitations < 0:
         raise ValueError('Number of dummy excitations must be >= 0.')
+
+    rf_duration = check_on_raster(rf_duration, system.rf_raster_time, 'rf_duration')
+    gx_pre_duration = check_on_raster(gx_pre_duration, system.grad_raster_time, 'gx_pre_duration')
+    gz_spoil_duration = check_on_raster(gz_spoil_duration, system.grad_raster_time, 'gz_spoil_duration')
 
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
@@ -325,7 +330,7 @@ def main(
     readout_oversampling = 2  # readout oversampling factor, commonly 2. This reduces aliasing artifacts.
 
     # gradient timing
-    gx_pre_duration = 1.0e-3  # duration of readout pre-winder gradient [s]
+    gx_pre_duration = 0.8e-3  # duration of readout pre-winder gradient [s]
 
     # define spoiling
     gz_spoil_duration = 0.8e-3  # duration of spoiler gradient [s]

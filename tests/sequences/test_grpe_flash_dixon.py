@@ -3,7 +3,7 @@
 import pytest
 from mrseq.sequences.grpe_flash_dixon import main as create_seq
 
-EXPECTED_DUR = 17.84831  # defined 2025-11-09
+EXPECTED_DUR = 14.83853  # defined 2026-07-24
 
 
 def test_default_seq_duration(system_defaults):

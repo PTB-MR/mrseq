@@ -6,6 +6,8 @@ import numpy as np
 import pypulseq as pp
 
 from mrseq.preparations import add_t1_inv_prep
+from mrseq.utils import check_on_raster
+from mrseq.utils import make_trapezoid_readout
 from mrseq.utils import round_to_raster
 from mrseq.utils import sys_defaults
 from mrseq.utils import write_sequence
@@ -99,6 +101,14 @@ def t1_inv_rec_se_single_line_kernel(
     min_te
         Shortest possible echo time.
     """
+    rf_inv_duration = check_on_raster(rf_inv_duration, system.rf_raster_time, 'rf_inv_duration')
+    rf_inv_spoil_risetime = check_on_raster(rf_inv_spoil_risetime, system.grad_raster_time, 'rf_inv_spoil_risetime')
+    gx_pre_duration = check_on_raster(gx_pre_duration, system.grad_raster_time, 'gx_pre_duration')
+    gx_flat_time = check_on_raster(gx_flat_time, system.grad_raster_time, 'gx_flat_time')
+    rf90_duration = check_on_raster(rf90_duration, system.rf_raster_time, 'rf90_duration')
+    rf180_duration = check_on_raster(rf180_duration, system.rf_raster_time, 'rf180_duration')
+    gz_spoil_duration = check_on_raster(gz_spoil_duration, system.grad_raster_time, 'gz_spoil_duration')
+
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
 
@@ -134,7 +144,7 @@ def t1_inv_rec_se_single_line_kernel(
 
     # create readout gradient and ADC
     delta_k = 1 / fov_xy
-    gx = pp.make_trapezoid(channel='x', flat_area=n_readout * delta_k, flat_time=gx_flat_time, system=system)
+    gx = make_trapezoid_readout(channel='x', flat_area=n_readout * delta_k, flat_time=gx_flat_time, system=system)
     adc = pp.make_adc(num_samples=n_readout, duration=gx.flat_time, delay=gx.rise_time, system=system)
 
     # create frequency encoding pre- and re-winder gradient
@@ -332,13 +342,13 @@ def main(
 
     # define T1prep settings
     rf_inv_duration = 10.24e-3  # duration of adiabatic inversion pulse [s]
-    rf_inv_spoil_risetime = 0.6e-3  # rise time of spoiler after inversion pulse [s]
-    rf_inv_spoil_flattime = 8.4e-3  # flat time of spoiler after inversion pulse [s]
+    rf_inv_spoil_risetime = 0.64e-3  # rise time of spoiler after inversion pulse [s]
+    rf_inv_spoil_flattime = 8.32e-3  # flat time of spoiler after inversion pulse [s]
     rf_inv_mu = 4.9  # constant determining amplitude of frequency sweep of adiabatic inversion pulse
 
     # define ADC and gradient timing
     adc_dwell = system.grad_raster_time
-    gx_pre_duration = 1.0e-3  # duration of readout pre-winder gradient [s]
+    gx_pre_duration = 1.12e-3  # duration of readout pre-winder gradient [s]
     gx_flat_time = n_readout * adc_dwell  # flat time of readout gradient [s]
 
     # define spoiler gradient settings

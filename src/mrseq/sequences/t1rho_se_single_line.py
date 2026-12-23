@@ -6,6 +6,8 @@ import numpy as np
 import pypulseq as pp
 
 from mrseq.preparations import add_t1rho_prep
+from mrseq.utils import check_on_raster
+from mrseq.utils import make_trapezoid_readout
 from mrseq.utils import round_to_raster
 from mrseq.utils import sys_defaults
 from mrseq.utils import write_sequence
@@ -96,6 +98,18 @@ def t1rho_se_single_line_kernel(
     min_te
         Shortest possible echo time.
     """
+    rf_spin_lock_duration = check_on_raster(rf_spin_lock_duration, system.rf_raster_time, 'rf_spin_lock_duration')
+    spin_lock_spoiler_ramp_time = check_on_raster(
+        spin_lock_spoiler_ramp_time, system.grad_raster_time, 'spin_lock_spoiler_ramp_time'
+    )
+    spin_lock_spoiler_flat_time = check_on_raster(
+        spin_lock_spoiler_flat_time, system.grad_raster_time, 'spin_lock_spoiler_flat_time'
+    )
+    gx_pre_duration = check_on_raster(gx_pre_duration, system.grad_raster_time, 'gx_pre_duration')
+    gx_flat_time = check_on_raster(gx_flat_time, system.grad_raster_time, 'gx_flat_time')
+    rf90_duration = check_on_raster(rf90_duration, system.rf_raster_time, 'rf90_duration')
+    rf180_duration = check_on_raster(rf180_duration, system.rf_raster_time, 'rf180_duration')
+
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
 
@@ -131,7 +145,7 @@ def t1rho_se_single_line_kernel(
 
     # create readout gradient and ADC
     delta_k = 1 / fov_xy
-    gx = pp.make_trapezoid(channel='x', flat_area=n_readout * delta_k, flat_time=gx_flat_time, system=system)
+    gx = make_trapezoid_readout(channel='x', flat_area=n_readout * delta_k, flat_time=gx_flat_time, system=system)
     adc = pp.make_adc(num_samples=n_readout, duration=gx.flat_time, delay=gx.rise_time, system=system)
 
     # create frequency encoding pre- and re-winder gradient
@@ -321,15 +335,15 @@ def main(
         spin_lock_times = np.array([0.025, 0.050, 0.1])
 
     # define settings of spin-lock preparation pulse
-    rf_spin_lock_duration = 2e-3
+    rf_spin_lock_duration = 1.92e-3
     spin_lock_amplitude = 5.0e-6
     add_spin_lock_spoiler = True
-    spin_lock_spoiler_ramp_time = 6e-4
-    spin_lock_spoiler_flat_time = 8.4e-3
+    spin_lock_spoiler_ramp_time = 6.4e-4
+    spin_lock_spoiler_flat_time = 8.32e-3
 
     # define ADC and gradient timing
     adc_dwell = system.grad_raster_time
-    gx_pre_duration = 1.0e-3  # duration of readout pre-winder gradient [s]
+    gx_pre_duration = 1.12e-3  # duration of readout pre-winder gradient [s]
     gx_flat_time = n_readout * adc_dwell  # flat time of readout gradient [s]
 
     # define settings of rf excitation pulse

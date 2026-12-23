@@ -13,6 +13,7 @@ from raw2ismrmrd.utils import create_header
 
 from mrseq.preparations import add_t1_inv_prep
 from mrseq.preparations import add_t2_prep
+from mrseq.utils import check_on_raster
 from mrseq.utils import round_to_raster
 from mrseq.utils import spiral_acquisition
 from mrseq.utils import sys_defaults
@@ -95,6 +96,11 @@ def t1_t2_spiral_cmrf_kernel(
     if readout_oversampling < 1:
         raise ValueError('Readout oversampling factor must be >= 1.')
 
+    rf_inv_duration = check_on_raster(rf_inv_duration, system.rf_raster_time, 'rf_inv_duration')
+    rf_inv_spoil_risetime = check_on_raster(rf_inv_spoil_risetime, system.grad_raster_time, 'rf_inv_spoil_risetime')
+    rf_inv_spoil_flattime = check_on_raster(rf_inv_spoil_flattime, system.grad_raster_time, 'rf_inv_spoil_flattime')
+    rf_duration = check_on_raster(rf_duration, system.rf_raster_time, 'rf_duration')
+
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
 
@@ -103,7 +109,9 @@ def t1_t2_spiral_cmrf_kernel(
 
     # cMRF specific settings
     n_blocks = 15  # number of heartbeat blocks
-    minimum_time_to_set_label = 1e-5  # minimum time to set a label (in seconds)
+    minimum_time_to_set_label = round_to_raster(
+        1e-5, system.block_duration_raster
+    )  # minimum time to set a label (in seconds)
 
     # create flip angle pattern
     max_flip_angles_deg = [12.5, 18.75, 25, 25, 25, 12.5, 18.75, 25, 25.0, 25, 12.5, 18.75, 25, 25, 25]
@@ -156,7 +164,7 @@ def t1_t2_spiral_cmrf_kernel(
 
     # calculate minimum echo time (TE) for sequence header
     min_te = pp.calc_duration(gz_dummy) / 2 + pp.calc_duration(gzr_dummy) + time_to_echo
-    min_te = round_to_raster(min_te, system.grad_raster_time)
+    min_te = round_to_raster(min_te, system.block_duration_raster)
 
     # calculate minimum repetition time (TR)
     min_tr = (
@@ -168,13 +176,13 @@ def t1_t2_spiral_cmrf_kernel(
     )
 
     # ensure minimum TR is on gradient raster
-    min_tr = round_to_raster(min_tr, system.grad_raster_time)
+    min_tr = round_to_raster(min_tr, system.block_duration_raster)
 
     # calculate TR delay
     if tr is None:
         tr_delay = minimum_time_to_set_label
     else:
-        tr_delay = round_to_raster((tr - min_tr + minimum_time_to_set_label), system.grad_raster_time)
+        tr_delay = round_to_raster((tr - min_tr + minimum_time_to_set_label), system.block_duration_raster)
         if not tr_delay >= 0:
             raise ValueError(f'TR must be larger than {min_tr * 1000:.3f} ms. Current value is {tr * 1000:.3f} ms.')
 
@@ -359,7 +367,7 @@ def main(
     t2_prep_echo_times: np.ndarray | None = None,
     tr: float = 10e-3,
     fov_xy: float = 128e-3,
-    spiral_undersampling: int = 4,
+    spiral_undersampling: int = 2,
     n_readout: int = 128,
     slice_thickness: float = 8e-3,
     show_plots: bool = True,
@@ -410,9 +418,9 @@ def main(
         t2_prep_echo_times = np.array([0.03, 0.05, 0.1])  # [s]
 
     # define T1prep settings
-    rf_inv_duration = 10.24e-3  # duration of adiabatic inversion pulse [s]
-    rf_inv_spoil_risetime = 0.6e-3  # rise time of spoiler after inversion pulse [s]
-    rf_inv_spoil_flattime = 8.4e-3  # flat time of spoiler after inversion pulse [s]
+    rf_inv_duration = 12e-3  # duration of adiabatic inversion pulse [s]
+    rf_inv_spoil_risetime = 0.64e-3  # rise time of spoiler after inversion pulse [s]
+    rf_inv_spoil_flattime = 8.32e-3  # flat time of spoiler after inversion pulse [s]
     rf_inv_mu = 4.9  # constant determining amplitude of frequency sweep of adiabatic inversion pulse
 
     # define settings of rf excitation pulse

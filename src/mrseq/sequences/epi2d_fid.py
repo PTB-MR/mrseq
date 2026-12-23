@@ -11,6 +11,7 @@ from raw2ismrmrd.utils import Limits
 from raw2ismrmrd.utils import MatrixSize
 from raw2ismrmrd.utils import create_header
 
+from mrseq.utils import check_on_raster
 from mrseq.utils import round_to_raster
 from mrseq.utils import sys_defaults
 from mrseq.utils import write_sequence
@@ -100,6 +101,8 @@ def epi2d_fid_kernel(
         Shortest possible repetition time.
 
     """
+    rf_duration = check_on_raster(rf_duration, system.rf_raster_time, 'rf_duration')
+
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
 

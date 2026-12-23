@@ -3,7 +3,7 @@
 import pytest
 from mrseq.sequences.t2star_multi_echo_flash import main as create_seq
 
-EXPECTED_DUR = 2.83989  # defined 2025-11-22
+EXPECTED_DUR = 2.72448  # defined 2026-07-24
 
 
 def test_default_seq_duration(system_defaults):

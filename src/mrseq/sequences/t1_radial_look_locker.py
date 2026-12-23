@@ -11,7 +11,9 @@ from raw2ismrmrd.utils import MatrixSize
 from raw2ismrmrd.utils import create_header
 
 from mrseq.preparations import add_t1_inv_prep
+from mrseq.utils import check_on_raster
 from mrseq.utils import find_gx_flat_time_on_adc_raster
+from mrseq.utils import make_trapezoid_readout
 from mrseq.utils import round_to_raster
 from mrseq.utils import sys_defaults
 from mrseq.utils import write_sequence
@@ -109,6 +111,14 @@ def t1_radial_look_locker_kernel(
     if readout_oversampling < 1:
         raise ValueError('Readout oversampling factor must be >= 1.')
 
+    gx_pre_duration = check_on_raster(gx_pre_duration, system.grad_raster_time, 'gx_pre_duration')
+    gx_flat_time = check_on_raster(gx_flat_time, system.grad_raster_time, 'gx_flat_time')
+    rf_duration = check_on_raster(rf_duration, system.rf_raster_time, 'rf_duration')
+    gz_spoil_duration = check_on_raster(gz_spoil_duration, system.grad_raster_time, 'gz_spoil_duration')
+    rf_inv_duration = check_on_raster(rf_inv_duration, system.rf_raster_time, 'rf_inv_duration')
+    rf_inv_spoil_risetime = check_on_raster(rf_inv_spoil_risetime, system.grad_raster_time, 'rf_inv_spoil_risetime')
+    rf_inv_spoil_flattime = check_on_raster(rf_inv_spoil_flattime, system.grad_raster_time, 'rf_inv_spoil_flattime')
+
     # create PyPulseq Sequence object and set system limits
     seq = pp.Sequence(system=system)
 
@@ -128,7 +138,7 @@ def t1_radial_look_locker_kernel(
     # create readout gradient and ADC
     delta_k = 1 / (fov_xy * readout_oversampling)
     n_readout_with_oversampling = int(n_readout * readout_oversampling)
-    gx = pp.make_trapezoid(
+    gx = make_trapezoid_readout(
         channel='x', flat_area=n_readout_with_oversampling * delta_k, flat_time=gx_flat_time, system=system
     )
     n_readout_with_oversampling = n_readout_with_oversampling + np.mod(n_readout_with_oversampling, 2)  # make even
@@ -359,8 +369,8 @@ def main(
 
     # define T1prep settings
     rf_inv_duration = 12e-3  # duration of adiabatic inversion pulse [s]
-    rf_inv_spoil_risetime = 0.6e-3  # rise time of spoiler after inversion pulse [s]
-    rf_inv_spoil_flattime = 8.4e-3  # flat time of spoiler after inversion pulse [s]
+    rf_inv_spoil_risetime = 0.64e-3  # rise time of spoiler after inversion pulse [s]
+    rf_inv_spoil_flattime = 8.32e-3  # flat time of spoiler after inversion pulse [s]
     rf_inv_mu = 4.9  # constant determining amplitude of frequency sweep of adiabatic inversion pulse
 
     # define settings of rf excitation pulse
@@ -373,7 +383,7 @@ def main(
     # define ADC and gradient timing
     n_readout_with_oversampling = int(n_readout * readout_oversampling)
     adc_dwell_time = 1.0 / (receiver_bandwidth_per_pixel * n_readout_with_oversampling)
-    gx_pre_duration = 1.0e-3  # duration of readout pre-winder gradient [s]
+    gx_pre_duration = 0.8e-3  # duration of readout pre-winder gradient [s]
     gx_flat_time, adc_dwell_time = find_gx_flat_time_on_adc_raster(
         n_readout_with_oversampling, adc_dwell_time, system.grad_raster_time, system.adc_raster_time
     )
